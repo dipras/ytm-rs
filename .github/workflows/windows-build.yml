@@ -1,8 +1,10 @@
 name: Windows build
 
 # A one-off Windows x64 build of this branch, as the release builds it: the setup exe
-# and the portable zip, uploaded as the run's artifact. Started by hand.
+# and the portable zip, uploaded as the run's artifact. Runs on each push to this branch.
 on:
+  push:
+    branches: [windows-build]
   workflow_dispatch:
 
 permissions:
