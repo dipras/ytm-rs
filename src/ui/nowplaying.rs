@@ -2461,6 +2461,7 @@ fn desktop_lyrics_rows(app: &mut App, ui: &mut Ui) {
     }
     switch_row(ui, crate::tr!("settings-desktop-lyrics-lock"), &mut app.desktop_lyrics.locked);
     switch_row(ui, crate::tr!("settings-desktop-lyrics-outline"), &mut app.desktop_lyrics.outline);
+    switch_row(ui, crate::tr!("settings-desktop-lyrics-romaji"), &mut app.desktop_lyrics.romaji);
     // Its text size: ‹ 30 pt ›
     let size = app.desktop_lyrics.text.round();
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());

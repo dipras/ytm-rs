@@ -17,6 +17,7 @@ use egui::{Color32, Pos2, Rect, ResizeDirection, Sense, Ui, Vec2, ViewportBuilde
 
 use super::widgets;
 use super::{App, karaoke};
+use crate::lyrics::{Lyrics, Part, Sync};
 use crate::theme::{self, icon};
 
 // Decisions that are easy to change.
@@ -58,6 +59,10 @@ pub(super) struct DesktopLyrics {
     pub text: f32,
     /// A dark outline around the words, so they read over a light window too.
     pub outline: bool,
+    /// Lines in another script in Latin letters instead, where there's a romanization.
+    pub romaji: bool,
+    /// The lyrics with their lines in romaji, for the key they were made for.
+    romaji_lyrics: Option<(u64, Lyrics)>,
     /// Its outer top-left and inner size, in points, where it was last.
     place: Option<Pos2>,
     size: Vec2,
@@ -80,6 +85,8 @@ impl DesktopLyrics {
             on: get("desktop_lyrics").is_some_and(|v| v == "1"),
             locked: get("desktop_lyrics_locked").is_some_and(|v| v == "1"),
             outline: get("desktop_lyrics_outline").is_none_or(|v| v == "1"),
+            romaji: get("desktop_lyrics_romaji").is_some_and(|v| v == "1"),
+            romaji_lyrics: None,
             text: get("desktop_lyrics_text").and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or(TEXT_DEFAULT).clamp(TEXT.0, TEXT.1),
             place: rect.map(|r| r.0),
             size: rect.map_or(SIZE, |r| r.1),
@@ -96,9 +103,15 @@ impl DesktopLyrics {
         storage.set_string("desktop_lyrics_locked", b(self.locked));
         storage.set_string("desktop_lyrics_text", format!("{}", self.text));
         storage.set_string("desktop_lyrics_outline", b(self.outline));
+        storage.set_string("desktop_lyrics_romaji", b(self.romaji));
         if let Some(p) = self.place {
             storage.set_string("desktop_lyrics_rect", format!("{},{},{},{}", p.x, p.y, self.size.x, self.size.y));
         }
+    }
+
+    /// Showing in romaji: the lyrics' romanization is wanted, shipped or made.
+    pub fn wants_romaji(&self) -> bool {
+        self.on && self.romaji && available()
     }
 
     /// Turned on, it shows only from the next start: the window it needs is made then.
@@ -286,6 +299,25 @@ fn lyric(app: &mut App, ui: &mut Ui, area: Rect, now: f64) -> bool {
         name(app, ui, area, size);
         return false;
     }
+    // Romaji: the lines made over once for each song, source and romanization that came.
+    let made = app.lyrics_extras.as_ref().filter(|(v, s, _, _)| v == id && s == lyrics.provider.key()).map(|(_, _, _, e)| &e.roman);
+    let romaji_key = app.desktop_lyrics.romaji.then(|| {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        id.hash(&mut h);
+        lyrics.provider.key().hash(&mut h);
+        made.hash(&mut h);
+        h.finish()
+    });
+    if let Some(k) = romaji_key
+        && app.desktop_lyrics.romaji_lyrics.as_ref().is_none_or(|(at, _)| *at != k)
+    {
+        app.desktop_lyrics.romaji_lyrics = Some((k, in_romaji(lyrics, made.map(Vec::as_slice))));
+    }
+    let lyrics = match (&app.desktop_lyrics.romaji_lyrics, romaji_key) {
+        (Some((at, r)), Some(k)) if *at == k => r,
+        _ => lyrics,
+    };
     let key = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -293,6 +325,7 @@ fn lyric(app: &mut App, ui: &mut Ui, area: Rect, now: f64) -> bool {
         lyrics.provider.key().hash(&mut h);
         "desktop".hash(&mut h);
         size.to_bits().hash(&mut h);
+        romaji_key.hash(&mut h);
         h.finish()
     };
     if app.desktop_lyrics.key != key {
@@ -342,6 +375,29 @@ fn outline_width(size: f32) -> f32 {
     (size * 0.05).clamp(1.0, 3.0)
 }
 
+/// `lyrics` with each line in another script in its romanization: the one the lyrics ship,
+/// timed when they have it, else the one made for them (`made`, by line). A romanization
+/// without its own timing is swept across the whole line, as there's no telling which of
+/// its words goes with which. Lines in Latin letters, and those with no romanization
+/// yet, stay as they are.
+fn in_romaji(lyrics: &Lyrics, made: Option<&[Option<String>]>) -> Lyrics {
+    let mut out = lyrics.clone();
+    for (i, l) in out.lines.iter_mut().enumerate() {
+        if l.instrumental || !crate::translate::non_latin(&l.text) {
+            continue;
+        }
+        if !l.timed_roman.is_empty() {
+            l.parts = std::mem::take(&mut l.timed_roman);
+            l.text = l.romanization.take().unwrap_or_else(|| l.parts.iter().filter(|p| !p.bg).map(|p| p.text.as_str()).collect());
+            continue;
+        }
+        let Some(r) = l.romanization.take().or_else(|| made?.get(i)?.clone()).filter(|r| !r.trim().is_empty()) else { continue };
+        l.parts = if lyrics.sync == Sync::Word { vec![Part { start: l.start, dur: l.dur, text: r.clone(), bg: false }] } else { Vec::new() };
+        l.text = r;
+    }
+    out
+}
+
 /// Lucid's look, with a shadow under the words so they read over a light window too.
 fn style() -> &'static crate::preset::LyricStyle {
     static STYLE: std::sync::OnceLock<crate::preset::LyricStyle> = std::sync::OnceLock::new();
@@ -369,4 +425,37 @@ fn name(app: &App, ui: &Ui, area: Rect, size: f32) {
     }
     p.galley_with_override_text_color(at + vec2(0.0, 1.5), g.clone(), Color32::from_black_alpha(180));
     p.galley_with_override_text_color(at, g, Color32::from_white_alpha(220));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lyrics::{Line, Provider};
+
+    fn line(text: &str, start: i32) -> Line {
+        Line { start, dur: 1000, text: text.into(), parts: vec![Part { start, dur: 1000, text: text.into(), bg: false }], ..Default::default() }
+    }
+
+    fn lyrics(lines: Vec<Line>) -> Lyrics {
+        Lyrics { lines, sync: Sync::Word, provider: Provider::ALL[0], language: None, songwriters: Vec::new(), unison: None }
+    }
+
+    #[test]
+    fn lines_go_to_romaji_timed_shipped_or_made() {
+        let mut timed = line("夢ならば", 0);
+        timed.romanization = Some("yume naraba".into());
+        timed.timed_roman = vec![Part { start: 0, dur: 500, text: "yume ".into(), bg: false }, Part { start: 500, dur: 500, text: "naraba".into(), bg: false }];
+        let mut shipped = line("どれほど", 1000);
+        shipped.romanization = Some("dore hodo".into());
+        let made = line("よかったでしょう", 2000);
+        let latin = line("Lemon", 3000);
+        let waiting = line("未だに", 4000);
+        let out = in_romaji(&lyrics(vec![timed, shipped, made, latin, waiting]), Some(&[None, None, Some("yokatta deshou".into()), None, None]));
+        let texts: Vec<&str> = out.lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, ["yume naraba", "dore hodo", "yokatta deshou", "Lemon", "未だに"]);
+        // Its own timing kept; one without it swept across the line.
+        assert_eq!(out.lines[0].parts.len(), 2);
+        assert_eq!(out.lines[1].parts.len(), 1);
+        assert_eq!((out.lines[1].parts[0].start, out.lines[1].parts[0].dur), (1000, 1000));
+    }
 }

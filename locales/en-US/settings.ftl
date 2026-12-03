@@ -234,6 +234,8 @@ settings-desktop-lyrics-lock = Lock in place
 settings-desktop-lyrics-size = Text size
 # A dark line around the letters, so they read over a white window too.
 settings-desktop-lyrics-outline = Text outline
+# Lines in Japanese and other scripts shown only in Latin letters, in place of the original.
+settings-desktop-lyrics-romaji = Romaji only
 # A text size in points, such as "30 pt".
 settings-desktop-lyrics-points = { $size } pt
 desktop-lyrics-size-reset = Double-click to reset the text size.

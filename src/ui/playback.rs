@@ -39,7 +39,9 @@ impl App {
     /// Ask for romanization/translation of the shown source once, when they're switched on
     /// and some line needs one the lyrics don't ship.
     pub(super) fn request_lyric_extras(&mut self) {
-        if !(self.show_roman || self.show_trans) {
+        // Desktop lyrics in romaji need it too, with Romanization off in Now playing.
+        let roman = self.show_roman || self.desktop_lyrics.wants_romaji();
+        if !(roman || self.show_trans) {
             return;
         }
         let Some(l) = self.lyric_choice() else { return };
@@ -52,7 +54,7 @@ impl App {
         let needs = l.lines.iter().any(|x| {
             !x.instrumental
                 && !x.text.trim().is_empty()
-                && ((self.show_roman && x.romanization.is_none() && crate::translate::non_latin(&x.text))
+                && ((roman && x.romanization.is_none() && crate::translate::non_latin(&x.text))
                     || (self.show_trans && lyric_prefs::shipped_translation(x, &target).is_none()))
         });
         let req = needs.then(|| Req::LyricsExtras {
