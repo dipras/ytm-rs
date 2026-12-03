@@ -1,0 +1,48 @@
+name: Windows build
+
+# A one-off Windows x64 build of this branch, as the release builds it: the setup exe
+# and the portable zip, uploaded as the run's artifact. Started by hand.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      VERSION: "0.4.1"
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Build installer
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=$env:VERSION" installer\ytm-rs.iss
+          if ($LASTEXITCODE) { exit 1 }
+
+      - name: Build portable zip
+        run: |
+          $out = "installer\Output\portable"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item target\release\ytm-rs.exe, installer\portable.txt, README.md, LICENSE $out
+          & "$env:SystemRoot\System32\tar.exe" -a -c -f "installer\Output\ytm-rs-portable-$env:VERSION.zip" -C $out ytm-rs.exe portable.txt README.md LICENSE
+          if ($LASTEXITCODE) { exit 1 }
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: ytm-rs-windows-x64
+          path: |
+            installer/Output/ytm-rs-setup-${{ env.VERSION }}.exe
+            installer/Output/ytm-rs-portable-${{ env.VERSION }}.zip
+          if-no-files-found: error
